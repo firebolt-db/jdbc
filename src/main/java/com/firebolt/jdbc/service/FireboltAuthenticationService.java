@@ -13,6 +13,8 @@ import lombok.RequiredArgsConstructor;
 import net.jodah.expiringmap.ExpiringMap;
 
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.SQLException;
@@ -93,9 +95,21 @@ public class FireboltAuthenticationService {
 		public ConnectParams(String fireboltHost, String principal, String secret) throws NoSuchAlgorithmException {
 			this.fireboltHost = fireboltHost;
 			MessageDigest sha256Instance = MessageDigest.getInstance("SHA-256");
-			ofNullable(principal).map(String::getBytes).ifPresent(sha256Instance::update);
-			ofNullable(secret).map(String::getBytes).ifPresent(sha256Instance::update);
+			updateWithLengthPrefix(sha256Instance, principal);
+			updateWithLengthPrefix(sha256Instance, secret);
 			this.credentialsHash = new BigInteger(1, sha256Instance.digest()).toString(16);
+		}
+
+		/**
+		 * Length-prefixes each value so different credential pairs never hash the same input
+		 * (e.g. "admin"/"secret" and "admins"/"ecret"), which would share one cached token between two users.
+		 */
+		private static void updateWithLengthPrefix(MessageDigest digest, String value) {
+			byte[] bytes = value == null ? null : value.getBytes(StandardCharsets.UTF_8);
+			digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(bytes == null ? -1 : bytes.length).array());
+			if (bytes != null) {
+				digest.update(bytes);
+			}
 		}
 	}
 }

@@ -64,6 +64,20 @@ class FireboltAuthenticationServiceTest {
 	}
 
 	@Test
+	void shouldNotShareTokensBetweenCredentialsWithTheSameConcatenation() throws SQLException, IOException {
+		String randomHost = UUID.randomUUID().toString();
+		FireboltProperties admin = FireboltProperties.builder().principal("admin").secret("secret").environment(ENV).build();
+		FireboltProperties admins = FireboltProperties.builder().principal("admins").secret("ecret").environment(ENV).build();
+		FireboltConnectionTokens adminToken = new FireboltConnectionTokens("admin-token", 3600);
+		FireboltConnectionTokens adminsToken = new FireboltConnectionTokens("admins-token", 3600);
+		when(fireboltAuthenticationClient.postConnectionTokens(randomHost, "admin", "secret", ENV)).thenReturn(adminToken);
+		when(fireboltAuthenticationClient.postConnectionTokens(randomHost, "admins", "ecret", ENV)).thenReturn(adminsToken);
+
+		assertEquals(adminToken, fireboltAuthenticationService.getConnectionTokens(randomHost, admin));
+		assertEquals(adminsToken, fireboltAuthenticationService.getConnectionTokens(randomHost, admins));
+	}
+
+	@Test
 	void shouldGetConnectionTokenAfterRemoving() throws SQLException, IOException {
 		String randomHost = UUID.randomUUID().toString();
 		FireboltConnectionTokens token1 = new FireboltConnectionTokens("one", 52);

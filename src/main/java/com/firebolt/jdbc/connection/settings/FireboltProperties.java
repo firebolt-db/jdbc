@@ -84,6 +84,8 @@ public class FireboltProperties {
 
 	// firebolt core url
 	private final String url;
+	// firebolt core: permit local authentication over plain http
+	private final boolean allowInsecureAuth;
 
 	@Builder.Default
 	private Map<String, String> initialAdditionalProperties = new HashMap<>();
@@ -131,6 +133,7 @@ public class FireboltProperties {
 		port = getPort(properties, ssl);
 		accessToken =  getSetting(properties, FireboltSessionProperty.ACCESS_TOKEN);
 		url = getSetting(properties, FireboltSessionProperty.URL);
+		allowInsecureAuth = getSetting(properties, FireboltSessionProperty.ALLOW_INSECURE_AUTH);
 		initialAdditionalProperties = getFireboltCustomProperties(properties);
 		runtimeAdditionalProperties = new HashMap<>();
     }
