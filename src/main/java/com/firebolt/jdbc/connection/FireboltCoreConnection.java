@@ -76,7 +76,9 @@ public class FireboltCoreConnection extends FireboltConnection {
      * the username and password are only sent after the engine has advertised its embedded authorization server.
      */
     private void authenticateWithLocalUserIfRequired() throws SQLException {
-        if (StringUtils.isBlank(loginProperties.getPrincipal()) || StringUtils.isBlank(loginProperties.getSecret())) {
+        // No discovery request without credentials, so connections that never needed one are unchanged; if the engine
+        // does require authentication, getUnauthorizedHint() explains the resulting 401.
+        if (!hasCredentials()) {
             return;
         }
         Optional<FireboltDiscoveryDocument> discovery = discoveryClient.fetch(LocalAuthenticationClient.getOrigin(httpConnectionUrl));
@@ -97,6 +99,31 @@ public class FireboltCoreConnection extends FireboltConnection {
         localAuthResource = document.getResource();
         // Log in now so wrong credentials fail the connection rather than the first query.
         getAccessToken();
+    }
+
+    private boolean hasCredentials() {
+        // Only the username is checked for blanks: a password may legitimately contain only spaces.
+        return StringUtils.isNotBlank(loginProperties.getPrincipal()) && StringUtils.isNotEmpty(loginProperties.getSecret());
+    }
+
+    /**
+     * Tokens come from the configured url (see LocalAuthenticationClient), so they are cached and evicted under it
+     * too, rather than under the endpoint that a Firebolt-Update-Endpoint response header can change.
+     */
+    @Override
+    protected String getTokenCacheUrl() {
+        return loginProperties.getUrl();
+    }
+
+    @Override
+    public Optional<String> getUnauthorizedHint() {
+        if (localAuthResource != null) {
+            return Optional.empty();
+        }
+        if (!hasCredentials()) {
+            return Optional.of("No credentials were sent. If this engine requires authentication, set the user and password connection properties of a local user.");
+        }
+        return Optional.of(format("No credentials were sent: when the connection was opened, %s did not report that authentication is required.", LocalAuthenticationClient.getOrigin(loginProperties.getUrl()) + "/.well-known/firebolt"));
     }
 
     @Override

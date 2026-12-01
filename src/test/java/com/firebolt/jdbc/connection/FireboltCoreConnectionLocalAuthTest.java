@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -28,8 +29,8 @@ import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 
 /**
- * Local-user authentication on the Firebolt Core path against a fake engine. Every test uses its own server port,
- * so the process-wide token cache (keyed by url and credentials) never leaks between tests.
+ * Local-user authentication on the Firebolt Core path against a fake engine. Every test logs in as its own user, so
+ * the process-wide token cache (keyed by url and credentials) never leaks between tests, even if a port is reused.
  */
 class FireboltCoreConnectionLocalAuthTest {
 
@@ -42,9 +43,11 @@ class FireboltCoreConnectionLocalAuthTest {
 
 	private MockWebServer server;
 	private FakeEngine engine;
+	private String user;
 
 	@BeforeEach
 	void setUp() throws IOException {
+		user = "alice-" + UUID.randomUUID();
 		server = new MockWebServer();
 		engine = new FakeEngine();
 		server.setDispatcher(engine);
@@ -112,7 +115,7 @@ class FireboltCoreConnectionLocalAuthTest {
 		}
 		assertEquals(1, engine.tokenRequests.get(), "the token is reused until it expires");
 		assertEquals("Bearer token-1", engine.lastQueryAuthorization);
-		assertEquals("grant_type=client_credentials&client_id=alice&client_secret=s3cr%26t&resource=https%3A%2F%2Ffirebolt.io%2Finstance%2F01HZ8T4K3MZQK9XYZG6PNVHX2W",
+		assertEquals("grant_type=client_credentials&client_id=" + user + "&client_secret=s3cr%26t&resource=https%3A%2F%2Ffirebolt.io%2Finstance%2F01HZ8T4K3MZQK9XYZG6PNVHX2W",
 				engine.tokenRequestBodies.get(0));
 	}
 
@@ -137,12 +140,49 @@ class FireboltCoreConnectionLocalAuthTest {
 	}
 
 	@Test
-	void connectsWithoutAuthenticationWhenDiscoveryFails() throws SQLException {
-		engine.discovery = new MockResponse().setResponseCode(500).setBody("boom");
+	void failsToConnectWhenDiscoveryKeepsFailingWithAServerError() {
+		// 503 is retried by the client first; connecting without authentication would leave the connection
+		// unable to query an auth-enabled engine for its whole life
+		engine.discovery = new MockResponse().setResponseCode(503).setBody("unavailable");
+		SQLException e = assertThrows(SQLException.class, () -> connect(credentials(true)));
+		assertTrue(e.getMessage().contains("Could not determine whether Firebolt Core"), e.getMessage());
+		assertEquals(0, engine.tokenRequests.get());
+	}
+
+	@Test
+	void failsToConnectWhenTheEngineIsUnreachable() throws IOException {
+		String url = "http://" + server.getHostName() + ":" + server.getPort();
+		server.shutdown();
+		SQLException e = assertThrows(SQLException.class, () -> new FireboltCoreConnection("jdbc:firebolt:?url=" + url, credentials(true)));
+		assertTrue(e.getMessage().contains("Could not determine whether Firebolt Core"), e.getMessage());
+	}
+
+	@Test
+	void connectsWithoutAuthenticationWhenAProxyRejectsDiscovery() throws SQLException {
+		engine.discovery = new MockResponse().setResponseCode(403).setBody("forbidden");
 		try (FireboltCoreConnection connection = connect(credentials(true))) {
 			assertEquals(Optional.empty(), connection.getAccessToken());
 		}
 		assertEquals(0, engine.tokenRequests.get());
+	}
+
+	@Test
+	void explainsAMissingLoginWhenTheEngineRejectsAQuery() throws SQLException {
+		engine.requireAuthorization = true;
+		try (FireboltCoreConnection connection = connect(new Properties())) {
+			SQLException e = assertThrows(SQLException.class, () -> selectOne(connection));
+			assertTrue(e.getMessage().contains("set the user and password connection properties"), e.getMessage());
+		}
+	}
+
+	@Test
+	void sendsAPasswordThatContainsOnlySpaces() throws SQLException {
+		engine.discovery = new MockResponse().setBody(LOCAL_AUTH_DOCUMENT);
+		Properties properties = credentials(true);
+		properties.setProperty("password", "   ");
+		try (FireboltCoreConnection connection = connect(properties)) {
+			assertEquals(Optional.of("token-1"), connection.getAccessToken());
+		}
 	}
 
 	@Test
@@ -153,10 +193,13 @@ class FireboltCoreConnectionLocalAuthTest {
 			try (FireboltCoreConnection connection = connect(credentials(true))) {
 				engine.updateEndpoint = "http://" + elsewhere.getHostName() + ":" + elsewhere.getPort();
 				assertEquals(1, selectOne(connection));
+				// the token is still cached under the configured url, so this exercises reject-and-retry, not a cache miss
 				engine.rejectedTokens.add("token-1");
 				assertEquals(1, selectOne(connection));
 			}
+			assertEquals(1, engine.rejections.get());
 			assertEquals(2, engine.tokenRequests.get());
+			assertEquals("Bearer token-2", engine.lastQueryAuthorization);
 			assertEquals(0, elsewhere.getRequestCount());
 		}
 	}
@@ -196,9 +239,9 @@ class FireboltCoreConnectionLocalAuthTest {
 		return new FireboltCoreConnection("jdbc:firebolt:?url=" + url, properties);
 	}
 
-	private static Properties credentials(boolean allowInsecureAuth) {
+	private Properties credentials(boolean allowInsecureAuth) {
 		Properties properties = new Properties();
-		properties.setProperty("user", "alice");
+		properties.setProperty("user", user);
 		properties.setProperty("password", "s3cr&t");
 		if (allowInsecureAuth) {
 			properties.setProperty("allow_insecure_auth", "true");
@@ -224,6 +267,8 @@ class FireboltCoreConnectionLocalAuthTest {
 		private final List<String> rejectedTokens = new CopyOnWriteArrayList<>();
 		private volatile String lastQueryAuthorization;
 		private volatile String updateEndpoint;
+		private volatile boolean requireAuthorization;
+		private final AtomicInteger rejections = new AtomicInteger();
 
 		@NotNull
 		@Override
@@ -240,7 +285,8 @@ class FireboltCoreConnectionLocalAuthTest {
 			}
 			String authorization = request.getHeader("Authorization");
 			lastQueryAuthorization = authorization;
-			if (authorization != null && rejectedTokens.contains(authorization.substring("Bearer ".length()))) {
+			if (authorization == null ? requireAuthorization : rejectedTokens.contains(authorization.substring("Bearer ".length()))) {
+				rejections.incrementAndGet();
 				return new MockResponse().setResponseCode(401).setBody("token expired");
 			}
 			MockResponse result = new MockResponse().setBody("?column?\nint\n1\n").setBodyDelay(0, TimeUnit.MILLISECONDS);

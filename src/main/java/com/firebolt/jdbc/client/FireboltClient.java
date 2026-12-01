@@ -247,9 +247,10 @@ public abstract class FireboltClient implements CacheListener {
 					processedErrorMessage, getInternalErrorWithHeadersText(response));
 			if (statusCode == HTTP_UNAUTHORIZED || statusCode == HTTP_FORBIDDEN) {
 				getConnection().removeExpiredTokens();
+				String hint = getConnection().getUnauthorizedHint().map(h -> " " + h).orElse("");
 				throw new FireboltException(format(
-						"Could not query Firebolt at %s. The operation is not authorized or the token is expired and has been cleared from the cache.%n%s",
-						host, errorResponseMessage), statusCode, processedErrorMessage,
+						"Could not query Firebolt at %s. The operation is not authorized or the token is expired and has been cleared from the cache.%s%n%s",
+						host, hint, errorResponseMessage), statusCode, processedErrorMessage,
 						SQLState.INVALID_AUTHORIZATION_SPECIFICATION);
 			}
 			throw new FireboltException(errorResponseMessage, statusCode, processedErrorMessage);

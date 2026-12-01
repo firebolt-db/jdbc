@@ -186,7 +186,7 @@ public abstract class FireboltConnection extends JdbcBase implements Connection,
 	public abstract FireboltBackendType getBackendType();
 
 	public void removeExpiredTokens() throws SQLException {
-		fireboltAuthenticationService.removeConnectionTokens(httpConnectionUrl, loginProperties);
+		fireboltAuthenticationService.removeConnectionTokens(getTokenCacheUrl(), loginProperties);
 	}
 
 	public Optional<String> getAccessToken() throws SQLException {
@@ -194,7 +194,23 @@ public abstract class FireboltConnection extends JdbcBase implements Connection,
 	}
 
 	protected Optional<String> getAccessToken(FireboltProperties fireboltProperties) throws SQLException {
-		return Optional.of(fireboltAuthenticationService.getConnectionTokens(httpConnectionUrl, fireboltProperties)).map(FireboltConnectionTokens::getAccessToken);
+		return Optional.of(fireboltAuthenticationService.getConnectionTokens(getTokenCacheUrl(), fireboltProperties)).map(FireboltConnectionTokens::getAccessToken);
+	}
+
+	/**
+	 * The url that tokens are cached (and evicted) under, together with the credentials. Also passed to the
+	 * authentication client as the host to log in to.
+	 */
+	protected String getTokenCacheUrl() {
+		return httpConnectionUrl;
+	}
+
+	/**
+	 * Extra explanation appended to the error of a request the server rejected as unauthorized (401/403), for
+	 * connections that can tell why it was not authorized.
+	 */
+	public Optional<String> getUnauthorizedHint() {
+		return Optional.empty();
 	}
 
 	public FireboltProperties getSessionProperties() {
