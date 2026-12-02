@@ -80,6 +80,9 @@ public enum FireboltSessionProperty {
 	CACHE_CONNECTION("cache_connection", true, Boolean.class, "Available only for Firebolt 2.0 connections. If true, the connection will be cached for 1 hour.", FireboltProperties::isConnectionCachingEnabled),
 
 	URL("url", null, String.class, "Firebolt Core deployment url. It needs to include protocol: http or https, host or IP address and port number. E.g: http://localhost:3473", FireboltProperties::getUrl),
+	ALLOW_INSECURE_AUTH("allow_insecure_auth", false, Boolean.class,
+			"Firebolt Core only. When the engine requires authentication, allow sending the username, password and access token over a plain http:// url. Unsafe: use only on trusted networks. False by default.",
+			FireboltProperties::isAllowInsecureAuth),
 
 	PREPARED_STATEMENT_PARAM_STYLE("prepared_statement_param_style", "native", String.class,
 			"Prepared statement parameter style. Supported values: native, fb_numeric. Default is native.", FireboltProperties::getPreparedStatementParamStyle),
