@@ -45,7 +45,7 @@ jobs:
       newVersion: ${{ github.event.inputs.tag_name }}
     steps:
     - name: Create GitHub App token
-      uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       id: app-token
       with:
         client-id: ${{ secrets.GH_APP_FB_DB_CI_WRITER_CLIENT_ID }}
@@ -193,7 +193,7 @@ jobs:
           echo "value=$ver" >> "$GITHUB_OUTPUT"
 
     - name: Notify Slack of JDBC release
-      uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+      uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
       with:
         method: chat.postMessage
         token: ${{ secrets.SLACK_BOT_TOKEN }}
