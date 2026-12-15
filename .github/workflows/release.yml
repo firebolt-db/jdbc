@@ -14,7 +14,22 @@ on:
 permissions: {}
 
 jobs:
+  # The tag name is written into gradle.properties and pushed to master, so reject a
+  # malformed one (e.g. "v.3.11.0") before anything runs.
+  validate-tag-name:
+    runs-on: ubuntu-latest
+    env:
+      TAG_NAME: ${{ github.event.inputs.tag_name }}
+    steps:
+    - name: Validate tag name
+      run: |
+        if ! [[ "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::Invalid tag name '$TAG_NAME'. Expected the form vMAJOR.MINOR.PATCH, e.g. v3.11.0."
+          exit 1
+        fi
+
   pre-release-testing:
+    needs: validate-tag-name
     if: ${{ !inputs.skip_pre_release_tests }}
     permissions:
       contents: write # Allure report is pushed to gh-pages.
@@ -34,10 +49,11 @@ jobs:
       ECOSYSTEM_FIREBOLT_SA_NETWORK_POLICY_CLIENT_SECRET_STG: ${{ secrets.ECOSYSTEM_FIREBOLT_SA_NETWORK_POLICY_CLIENT_SECRET_STG }}
 
   bump-version:
-    needs: pre-release-testing
+    needs: [validate-tag-name, pre-release-testing]
     # Proceed when the gate passed, or when it was intentionally skipped via
     # skip_pre_release_tests. A real failure/cancellation still halts the release.
-    if: ${{ always() && (needs.pre-release-testing.result == 'success' || needs.pre-release-testing.result == 'skipped') }}
+    # The tag name check is required either way: a failed check also skips the gate.
+    if: ${{ always() && needs.validate-tag-name.result == 'success' && (needs.pre-release-testing.result == 'success' || needs.pre-release-testing.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read # Pushes use the GitHub App token.
