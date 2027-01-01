@@ -46,6 +46,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 import static java.util.stream.Collectors.joining;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
@@ -60,6 +62,8 @@ class StatementResendTest {
     private static final String UPLOAD = "INSERT INTO target SELECT * FROM read_parquet('upload://file1')";
     private static final String SELECT = "SELECT * FROM target";
     private static final String COMMIT = "COMMIT";
+    private static final String SET = "SET my_setting=1";
+    private static final String USE_DATABASE = "USE DATABASE my_db";
     /** Part of every statement that writes to the table "target". */
     private static final String INTO_TARGET = "INSERT INTO target";
 
@@ -282,19 +286,6 @@ class StatementResendTest {
         }
     }
 
-    // The driver doesn't send the text of a SET. It sends one request with the setting as a URL parameter.
-    @ParameterizedTest
-    @EnumSource(Loss.class)
-    void setIsSentOnceWhenItsReplyIsLost(Loss loss) throws SQLException {
-        try (FireboltConnection connection = openAndUse(ConnectionType.CORE, DEFAULT_RETRIES)) {
-            server.answerNext("my_setting=1", loss.answer());
-
-            assertThrows(FireboltException.class, () -> execute(connection, "SET my_setting=1"));
-
-            assertSentOnce("my_setting=1", loss);
-        }
-    }
-
     @ParameterizedTest
     @MethodSource("managedTypesAndLosses")
     void commitIsSentOnceOnManagedConnections(ConnectionType type, Loss loss) throws SQLException {
@@ -311,14 +302,48 @@ class StatementResendTest {
     @EnumSource(Loss.class)
     void commitMethodSendsCommitOnce(Loss loss) throws SQLException {
         try (FireboltConnection connection = openAndUse(ConnectionType.SERVICE_ACCOUNT, DEFAULT_RETRIES)) {
-            server.answerNext("BEGIN", new MockResponse().setHeader("Firebolt-Update-Parameters", "transaction_id=1"));
+            insertInNewTransaction(connection);
             server.answerNext(COMMIT, loss.answer());
-            connection.setAutoCommit(false);
-            execute(connection, INSERT);
 
-            assertThrows(FireboltException.class, connection::commit);
+            FireboltException error = assertThrows(FireboltException.class, connection::commit);
 
             assertSentOnce(COMMIT, loss);
+            assertSaysThatStatementMayHaveRun(error, loss);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("statementsInTransactionAndLosses")
+    void statementInTransactionIsSentOnce(String sql, Loss loss) throws SQLException {
+        try (FireboltConnection connection = openAndUse(ConnectionType.SERVICE_ACCOUNT, DEFAULT_RETRIES)) {
+            insertInNewTransaction(connection);
+            server.answerNext(textInRequest(sql), loss.answer());
+
+            FireboltException error = assertThrows(FireboltException.class, () -> execute(connection, sql));
+
+            assertSentOnce(textInRequest(sql), loss);
+            assertEquals("1", server.requestsWith(textInRequest(sql)).get(0).getParameter("transaction_id"));
+            if (sql.equals(SELECT)) {
+                assertDoesNotSayThatStatementMayHaveRun(error);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Loss.class)
+    void selectIsResentAfterTheTransactionHasEnded(Loss loss) throws SQLException {
+        try (FireboltConnection connection = openAndUse(ConnectionType.SERVICE_ACCOUNT, DEFAULT_RETRIES)) {
+            insertInNewTransaction(connection);
+            server.answerNext(COMMIT, new MockResponse().setHeader("Firebolt-Remove-Parameters", "transaction_id"));
+            connection.commit();
+            // With auto-commit off, the driver would start another transaction before the SELECT.
+            connection.setAutoCommit(true);
+            server.answerNext(SELECT, loss.answer());
+
+            execute(connection, SELECT);
+
+            assertSent(2, SELECT, loss);
+            assertNull(server.requestsWith(SELECT).get(0).getParameter("transaction_id"));
         }
     }
 
@@ -335,26 +360,44 @@ class StatementResendTest {
     }
 
     @ParameterizedTest
-    @MethodSource("readOnlyStatementsAndLosses")
+    @MethodSource("resendableStatementsAndLosses")
     void readOnlyStatementIsResentWhenItsReplyIsLost(String sql, Loss loss) throws SQLException {
         try (FireboltConnection connection = openAndUse(ConnectionType.CORE, DEFAULT_RETRIES)) {
-            server.answerNext(sql, loss.answer());
+            server.answerNext(textInRequest(sql), loss.answer());
 
             execute(connection, sql);
 
-            assertSent(2, sql, loss);
+            assertSent(2, textInRequest(sql), loss);
         }
     }
 
     @ParameterizedTest
-    @MethodSource("allTypesAndLosses")
-    void selectIsSentOnceWithoutRetries(ConnectionType type, Loss loss) throws SQLException {
+    @EnumSource(Loss.class)
+    void connectionToDatabaseOpensWhenTheReplyToUseDatabaseIsLost(Loss loss) throws SQLException {
+        String useDatabase = "USE DATABASE \"my_db\"";
+        try (FireboltConnection ignored = openAndUse(ConnectionType.CORE, DEFAULT_RETRIES)) {
+            server.answerNext(useDatabase, loss.answer());
+
+            try (FireboltConnection connection = ConnectionType.CORE.open(server, "&database=my_db")) {
+                assertFalse(connection.isClosed());
+            }
+
+            assertSent(2, useDatabase, loss);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("typesAndResendableStatementsAndLosses")
+    void statementIsSentOnceWithoutRetries(ConnectionType type, String sql, Loss loss) throws SQLException {
         try (FireboltConnection connection = openAndUse(type, NO_RETRIES)) {
-            server.answerNext(SELECT, loss.answer());
+            server.answerNext(textInRequest(sql), loss.answer());
 
-            assertThrows(FireboltException.class, () -> execute(connection, SELECT));
+            FireboltException error = assertThrows(FireboltException.class, () -> execute(connection, sql));
 
-            assertSentOnce(SELECT, loss);
+            assertSentOnce(textInRequest(sql), loss);
+            if (sql.equals(SELECT)) {
+                assertDoesNotSayThatStatementMayHaveRun(error);
+            }
         }
     }
 
@@ -363,9 +406,10 @@ class StatementResendTest {
         try (FireboltConnection connection = openAndUse(ConnectionType.CORE, DEFAULT_RETRIES)) {
             server.answerAlways(SELECT, Loss.HTTP_502.answer());
 
-            assertThrows(FireboltException.class, () -> execute(connection, SELECT));
+            FireboltException error = assertThrows(FireboltException.class, () -> execute(connection, SELECT));
 
             assertEquals(4, server.requestsWith(SELECT).size());
+            assertDoesNotSayThatStatementMayHaveRun(error);
         }
     }
 
@@ -591,7 +635,6 @@ class StatementResendTest {
                 COMMIT,
                 "ROLLBACK",
                 "BEGIN",
-                "USE DATABASE my_db",
                 "CALL my_procedure()",
                 "EXPLAIN (ANALYZE) INSERT INTO target VALUES (1)",
                 "EXPLAIN SELECT 1");
@@ -603,7 +646,7 @@ class StatementResendTest {
                 "-- select\n" + INSERT);
     }
 
-    static Stream<Arguments> readOnlyStatementsAndLosses() {
+    static Stream<Arguments> resendableStatementsAndLosses() {
         return withLosses(
                 "SELECT 1",
                 "sElEcT 1",
@@ -614,7 +657,19 @@ class StatementResendTest {
                 "DESCRIBE my_table",
                 "EXISTS (SELECT 1)",
                 "/* insert */ SELECT 1",
-                "-- insert\nSELECT 1");
+                "-- insert\nSELECT 1",
+                SET,
+                USE_DATABASE,
+                "USE ENGINE my_engine");
+    }
+
+    static Stream<Arguments> statementsInTransactionAndLosses() {
+        return withLosses(SELECT, SET, USE_DATABASE);
+    }
+
+    static Stream<Arguments> typesAndResendableStatementsAndLosses() {
+        return typesAndStatements(SELECT, SET, USE_DATABASE)
+                .flatMap(arguments -> Arrays.stream(Loss.values()).map(loss -> append(arguments, loss)));
     }
 
     static Stream<Arguments> typesAndStatementsAndRetries() {
@@ -691,6 +746,17 @@ class StatementResendTest {
         }
     }
 
+    /** The driver doesn't send the text of a SET. It sends a request with the setting as a URL parameter. */
+    private static String textInRequest(String sql) {
+        return sql.equals(SET) ? "my_setting=1" : sql;
+    }
+
+    private void insertInNewTransaction(FireboltConnection connection) throws SQLException {
+        server.answerNext("BEGIN", new MockResponse().setHeader("Firebolt-Update-Parameters", "transaction_id=1"));
+        connection.setAutoCommit(false);
+        execute(connection, INSERT);
+    }
+
     private static void upload(FireboltConnection connection) throws SQLException {
         try (FireboltParquetStatement statement = connection.createParquetStatement()) {
             statement.executeUpdate(UPLOAD, Map.of("file1", FILE));
@@ -745,6 +811,10 @@ class StatementResendTest {
             assertTrue(server.requestsWith(text).get(0).cameOnUsedConnection(),
                     "The server closed a connection that had not been used before, so this case proves nothing");
         }
+    }
+
+    private static void assertDoesNotSayThatStatementMayHaveRun(FireboltException error) {
+        assertFalse(error.getMessage().toLowerCase().contains("may have run"), error.getMessage());
     }
 
     private static void assertSaysThatStatementMayHaveRun(FireboltException error, Loss loss) {
