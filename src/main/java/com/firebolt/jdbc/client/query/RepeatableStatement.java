@@ -20,48 +20,63 @@ class RepeatableStatement {
 	 * doubt, for example because a quote is not closed, it returns false.
 	 */
 	boolean isRepeatable(String sql) {
-		boolean foundKeyword = false;
-		boolean foundSemicolon = false;
-		int i = 0;
-		while (i < sql.length()) {
-			char c = sql.charAt(i);
-			if (Character.isWhitespace(c)) {
+		int start = skipBlanks(sql, 0);
+		while (start != NOT_FOUND && sql.startsWith("(", start)) {
+			start = skipBlanks(sql, start + 1);
+		}
+		if (start == NOT_FOUND) {
+			return false;
+		}
+		int end = endOfWord(sql, start);
+		return KEYWORDS.contains(sql.substring(start, end).toUpperCase(ROOT)) && isRestHarmless(sql, end);
+	}
+
+	/** Returns true if no other statement follows and there is no INTO, because SELECT ... INTO creates a table. */
+	private boolean isRestHarmless(String sql, int from) {
+		int i = skipBlanks(sql, from);
+		while (i != NOT_FOUND && i < sql.length() && sql.charAt(i) != ';') {
+			int end = endOfToken(sql, i);
+			if (sql.substring(i, Math.max(i, end)).equalsIgnoreCase("INTO")) {
+				return false;
+			}
+			i = end == NOT_FOUND ? NOT_FOUND : skipBlanks(sql, end);
+		}
+		while (i != NOT_FOUND && sql.startsWith(";", i)) {
+			i = skipBlanks(sql, i + 1);
+		}
+		return i == sql.length();
+	}
+
+	/** Returns the index after all whitespace and comments, or NOT_FOUND if a comment is not closed. */
+	private int skipBlanks(String sql, int from) {
+		int i = from;
+		while (i != NOT_FOUND && i < sql.length()) {
+			if (Character.isWhitespace(sql.charAt(i))) {
 				i++;
 			} else if (sql.startsWith("--", i)) {
-				int end = endOf("\n", sql, i);
-				i = end == NOT_FOUND ? sql.length() : end;
+				int endOfLine = sql.indexOf('\n', i);
+				i = endOfLine == NOT_FOUND ? sql.length() : endOfLine;
 			} else if (sql.startsWith("/*", i)) {
 				i = endOf("*/", sql, i + 2);
-			} else if (c == ';') {
-				foundSemicolon = true;
-				i++;
-			} else if (foundSemicolon) {
-				return false; // another statement
-			} else if (isWordPart(c)) {
-				int end = endOfWord(sql, i);
-				String word = sql.substring(i, end).toUpperCase(ROOT);
-				// SELECT ... INTO creates a table
-				if (foundKeyword ? word.equals("INTO") : !KEYWORDS.contains(word)) {
-					return false;
-				}
-				foundKeyword = true;
-				boolean isEscapeString = word.equals("E") && sql.startsWith("'", end);
-				i = isEscapeString ? endOfEscapeString(sql, end + 1) : end;
-			} else if (!foundKeyword && c != '(') {
-				return false;
-			} else if (c == '\'' || c == '"') {
-				// A doubled quote inside the text looks like the start of another text, which gives the same result
-				i = endOf(String.valueOf(c), sql, i + 1);
-			} else if (sql.startsWith("$$", i)) {
-				i = endOf("$$", sql, i + 2);
 			} else {
-				i++;
-			}
-			if (i == NOT_FOUND) {
-				return false;
+				return i;
 			}
 		}
-		return foundKeyword;
+		return i;
+	}
+
+	/** Returns the index after the word, the quoted text or the single character, or NOT_FOUND if a quote is not closed. */
+	private int endOfToken(String sql, int from) {
+		char c = sql.charAt(from);
+		if (sql.regionMatches(true, from, "E'", 0, 2)) {
+			return endOfEscapeString(sql, from + 2);
+		} else if (isWordPart(c)) {
+			return endOfWord(sql, from);
+		} else if (c == '\'' || c == '"') {
+			// A doubled quote inside the text looks like the start of another text, which gives the same result
+			return endOf(String.valueOf(c), sql, from + 1);
+		}
+		return sql.startsWith("$$", from) ? endOf("$$", sql, from + 2) : from + 1;
 	}
 
 	private int endOf(String terminator, String sql, int from) {
@@ -79,12 +94,14 @@ class RepeatableStatement {
 
 	/** In E'...', a backslash escapes the next character, which can be a quote. */
 	private int endOfEscapeString(String sql, int from) {
-		for (int i = from; i < sql.length(); i++) {
-			char c = sql.charAt(i);
-			if (c == '\\' || sql.startsWith("''", i)) {
-				i++;
-			} else if (c == '\'') {
+		int i = from;
+		while (i < sql.length()) {
+			if (sql.charAt(i) == '\\' || sql.startsWith("''", i)) {
+				i += 2;
+			} else if (sql.charAt(i) == '\'') {
 				return i + 1;
+			} else {
+				i++;
 			}
 		}
 		return NOT_FOUND;
