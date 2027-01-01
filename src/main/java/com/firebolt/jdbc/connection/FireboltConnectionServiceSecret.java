@@ -33,6 +33,8 @@ import okhttp3.OkHttpClient;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 
+import static com.firebolt.jdbc.client.query.StatementClient.MAY_HAVE_RUN;
+
 @CustomLog
 public class FireboltConnectionServiceSecret extends FireboltConnection {
 
@@ -169,7 +171,8 @@ public class FireboltConnectionServiceSecret extends FireboltConnection {
                 statement.execute("BEGIN TRANSACTION");
                 inTransaction = true;
             } catch (FireboltException e) {
-                throw new FireboltException("Could not start transaction for query execution", e, e.getType());
+                String warning = StringUtils.endsWith(e.getMessage(), MAY_HAVE_RUN) ? ". BEGIN may have run, but the query was not sent." : "";
+                throw new FireboltException("Could not start transaction for query execution" + warning, e, e.getType());
             }
              catch (SQLException ex) {
                 throw new FireboltException("Could not start transaction for query execution", ex);
@@ -192,7 +195,8 @@ public class FireboltConnectionServiceSecret extends FireboltConnection {
             statement.execute(sql);
             inTransaction = false;
         } catch (FireboltException e) {
-            throw new FireboltException(String.format("Could not %s the transaction", sql.toLowerCase()), e, e.getType());
+            String warning = StringUtils.endsWith(e.getMessage(), MAY_HAVE_RUN) ? MAY_HAVE_RUN : "";
+            throw new FireboltException(String.format("Could not %s the transaction", sql.toLowerCase()) + warning, e, e.getType());
         } catch (SQLException ex) {
             throw new FireboltException(String.format("Could not %s the transaction", sql.toLowerCase()), ex);
         } finally {

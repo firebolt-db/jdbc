@@ -25,7 +25,7 @@ public enum FireboltSessionProperty {
 			"SSL mode to verify/not verify the certificate. Supported Types: none (don't verify), strict (verify)", FireboltProperties::getSslMode,
 			"sslmode"),
 	MAX_RETRIES("max_retries", 3, Integer.class,
-			"Maximum number of retries used by the client to query Firebolt when the response has an invalid status code that is retryable (HTTP_CLIENT_TIMEOUT/408, HTTP_BAD_GATEWAY/502, HTTP_UNAVAILABLE/503 or HTTP_GATEWAY_TIMEOUT/504). Set to 0 to disable ", FireboltProperties::getMaxRetries),
+			"Maximum number of times the client sends a statement again when the response has the status code HTTP_CLIENT_TIMEOUT/408, HTTP_BAD_GATEWAY/502, HTTP_UNAVAILABLE/503 or HTTP_GATEWAY_TIMEOUT/504. This applies only to SELECT (without INTO), WITH, SHOW, DESCRIBE, EXISTS, SET and USE outside a transaction. All other statements are never sent again after such a response or a broken connection, because they may have run. Set to 0 to apply this to every statement", FireboltProperties::getMaxRetries),
 
 	SOCKET_TIMEOUT_MILLIS("socket_timeout_millis", 0, Integer.class,
 			"maximum time of inactivity between two data packets when exchanging data with the server. A timeout value of zero is interpreted as an infinite timeout. A negative value is interpreted as undefined.", FireboltProperties::getSocketTimeoutMillis,

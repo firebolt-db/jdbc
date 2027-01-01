@@ -14,6 +14,7 @@ import com.firebolt.jdbc.util.InputStreamUtil;
 import lombok.CustomLog;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
+import org.apache.commons.lang3.StringUtils;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -21,11 +22,13 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Map;
 import java.util.Optional;
 
+import static com.firebolt.jdbc.client.query.StatementClient.MAY_HAVE_RUN;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Optional.ofNullable;
 
@@ -146,12 +149,13 @@ public class FireboltStatementService {
 			}
 			BufferedReader bufferedReader = new BufferedReader(inputStreamReader, properties.getBufferSize());
 			return new JSONObject(bufferedReader.lines().reduce(String::concat).orElseThrow(IOException::new)).optString("token");
-		} catch (IOException e) {
-			throw new FireboltException("Cannot read response from DB: error while reading asyncToken ", e);
+		} catch (IOException | UncheckedIOException e) {
+			throw new FireboltException("Cannot read response from DB: error while reading asyncToken " + MAY_HAVE_RUN, e);
 		} catch (JSONException e) {
 			throw new FireboltException("Cannot read token from response: error while reading asyncToken ", e);
 		} catch (Exception e) {
-			throw new FireboltException("Error while reading query response", e);
+			String warning = StringUtils.endsWith(e.getMessage(), MAY_HAVE_RUN) ? MAY_HAVE_RUN : "";
+			throw new FireboltException("Error while reading query response" + warning, e);
 		}
 	}
 

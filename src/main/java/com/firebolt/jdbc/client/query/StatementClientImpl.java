@@ -8,6 +8,7 @@ import com.firebolt.jdbc.connection.settings.FireboltProperties;
 import com.firebolt.jdbc.connection.settings.FireboltQueryParameterKey;
 import com.firebolt.jdbc.exception.ExceptionType;
 import com.firebolt.jdbc.exception.FireboltException;
+import com.firebolt.jdbc.exception.SQLState;
 import com.firebolt.jdbc.statement.StatementInfoWrapper;
 import com.firebolt.jdbc.statement.rawstatement.RawStatement;
 import com.firebolt.jdbc.util.CloseableUtil;
@@ -23,8 +24,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import lombok.CustomLog;
 import lombok.NonNull;
@@ -42,7 +46,12 @@ import static com.firebolt.jdbc.connection.settings.FireboltQueryParameterKey.QU
 import static com.firebolt.jdbc.exception.ExceptionType.INVALID_REQUEST;
 import static com.firebolt.jdbc.exception.ExceptionType.UNAUTHORIZED;
 import static java.lang.String.format;
+import static java.net.HttpURLConnection.HTTP_BAD_GATEWAY;
+import static java.net.HttpURLConnection.HTTP_CLIENT_TIMEOUT;
+import static java.net.HttpURLConnection.HTTP_GATEWAY_TIMEOUT;
 import static java.net.HttpURLConnection.HTTP_INTERNAL_ERROR;
+import static java.net.HttpURLConnection.HTTP_UNAUTHORIZED;
+import static java.net.HttpURLConnection.HTTP_UNAVAILABLE;
 import static java.util.Optional.ofNullable;
 import static okhttp3.MultipartBody.*;
 import static okhttp3.RequestBody.create;
@@ -51,6 +60,9 @@ import static okhttp3.RequestBody.create;
 public class StatementClientImpl extends FireboltClient implements StatementClient {
 
 	private static final boolean DO_NOT_VALIDATE_CONNECTION_FLAG = false;
+	/** The answers that do not tell whether the engine has run the statement. */
+	private static final Set<Integer> LOST_REPLY_STATUS_CODES = Set.of(HTTP_CLIENT_TIMEOUT, HTTP_BAD_GATEWAY,
+			HTTP_UNAVAILABLE, HTTP_GATEWAY_TIMEOUT);
 
 	private static final Map<Pattern, String> missConfigurationErrorMessages = Map.of(
 			Pattern.compile("HTTP status code: 401"), "Please associate user with your service account.",
@@ -136,7 +148,7 @@ public class StatementClientImpl extends FireboltClient implements StatementClie
 	public InputStream executeSqlStatement(@NonNull StatementInfoWrapper statementInfoWrapper,
 										   @NonNull FireboltProperties connectionProperties, int queryTimeout, boolean isServerAsync) throws SQLException {
 		return executeSqlStatementInternal(statementInfoWrapper, connectionProperties, queryTimeout, isServerAsync,
-				(label, formattedStatement, uri) -> executeSqlStatementWithRetryOnUnauthorized(label, connectionProperties, formattedStatement, uri));
+				(label, formattedStatement, uri, requestEditor) -> executeSqlStatementWithRetryOnUnauthorized(label, connectionProperties, formattedStatement, uri, requestEditor));
 	}
 
     /**
@@ -158,7 +170,7 @@ public class StatementClientImpl extends FireboltClient implements StatementClie
 			throw new FireboltException("Files map cannot be null or empty when executing statement with files", INVALID_REQUEST);
 		}
 		return executeSqlStatementInternal(statementInfoWrapper, connectionProperties, queryTimeout, isServerAsync,
-				(label, formattedStatement, uri) -> executeSqlStatementWithFilesRetryOnUnauthorized(label, connectionProperties, formattedStatement, uri, files));
+				(label, formattedStatement, uri, requestEditor) -> executeSqlStatementWithFilesRetryOnUnauthorized(label, connectionProperties, formattedStatement, uri, files, requestEditor));
 	}
 
 	@Override
@@ -190,11 +202,12 @@ public class StatementClientImpl extends FireboltClient implements StatementClie
          * @param label the unique label identifying the statement
          * @param formattedStatement the formatted SQL statement to execute, remnants of v1-v2 implementation seems like
          * @param uri the target URI for the statement execution request
+         * @param requestEditor changes the request before it is sent
          * @return an InputStream containing the server response
          * @throws SQLException if a database access error occurs
          * @throws IOException if an I/O error occurs during the HTTP request
          */
-		InputStream execute(String label, String formattedStatement, String uri) throws SQLException, IOException;
+		InputStream execute(String label, String formattedStatement, String uri, UnaryOperator<Request> requestEditor) throws SQLException, IOException;
 	}
 
 	/**
@@ -225,28 +238,61 @@ public class StatementClientImpl extends FireboltClient implements StatementClie
 
 		String label = params.getOrDefault(QUERY_LABEL.getKey(), statementInfoWrapper.getLabel());
 		String errorMessage = format("Error executing statement with label %s: %s", label, formattedStatement);
+		boolean isRepeatable = RepeatableStatement.isRepeatable(statementInfoWrapper.getSql());
+		boolean isSentOnce = !isRepeatable || connectionProperties.getMaxRetries() == 0 || connectionProperties.getTransactionId() != null;
+		AtomicBoolean mayHaveRun = new AtomicBoolean();
+		UnaryOperator<Request> requestEditor = isSentOnce ? request -> sendOnce(request, mayHaveRun) : UnaryOperator.identity();
 		try {
 			String uri = buildQueryUri(connectionProperties, params).toString();
-			return executor.execute(label, formattedStatement, uri);
+			return executor.execute(label, formattedStatement, uri, requestEditor);
 		} catch (FireboltException e) {
-			throw e;
-		} catch (StreamResetException e) {
-			throw new FireboltException(errorMessage, e, ExceptionType.CANCELED);
+			boolean isReplyLost = LOST_REPLY_STATUS_CODES.contains(e.getHttpStatusCode().orElse(0));
+			throw isReplyLost && !isRepeatable && mayHaveRun.get() ? withMayHaveRun(e) : e;
+		} catch (IOException e) {
+			String message = !isRepeatable && mayHaveRun.get() ? errorMessage + MAY_HAVE_RUN : errorMessage;
+			throw new FireboltException(message, e, e instanceof StreamResetException ? ExceptionType.CANCELED : ExceptionType.ERROR);
 		} catch (Exception e) {
 			throw new FireboltException(errorMessage, e);
 		}
 	}
 
-	private InputStream executeSqlStatementWithRetryOnUnauthorized(String label, @NonNull FireboltProperties connectionProperties, String formattedStatement, String uri)
-			throws SQLException, IOException {
-		return executeWithRetryOnUnauthorized(label, uri, "statement",
-				() -> postSqlStatement(connectionProperties, formattedStatement, uri, label));
+	/**
+	 * Makes sure that the request is not sent again after the driver has started to send its body.
+	 *
+	 * @param mayHaveRun becomes true when the driver starts to send the body. It is attached to the request, so that
+	 *                   StatementNotRunInterceptor can reset it
+	 */
+	private static Request sendOnce(Request request, AtomicBoolean mayHaveRun) {
+		return request.newBuilder()
+				.post(new SendOnceRequestBody(request.body(), mayHaveRun))
+				.tag(AtomicBoolean.class, mayHaveRun)
+				.build();
 	}
 
-	private InputStream executeSqlStatementWithFilesRetryOnUnauthorized(String label, @NonNull FireboltProperties connectionProperties, String formattedStatement, String uri, Map<String, byte[]> files)
+	/** Returns the same exception with a longer message. */
+	private static FireboltException withMayHaveRun(FireboltException e) {
+		String message = e.getMessage() + MAY_HAVE_RUN;
+		Integer statusCode = e.getHttpStatusCode().getAsInt();
+		FireboltException result = e.getSQLState() == null
+				? new FireboltException(message, statusCode, e.getErrorMessageFromServer())
+				: new FireboltException(message, statusCode, e.getErrorMessageFromServer(), SQLState.fromCode(e.getSQLState()));
+		result.initCause(e.getCause());
+		result.setStackTrace(e.getStackTrace());
+		return result;
+	}
+
+	private InputStream executeSqlStatementWithRetryOnUnauthorized(String label, @NonNull FireboltProperties connectionProperties, String formattedStatement, String uri,
+																	UnaryOperator<Request> requestEditor)
+			throws SQLException, IOException {
+		return executeWithRetryOnUnauthorized(label, uri, "statement",
+				() -> postSqlStatement(connectionProperties, formattedStatement, uri, label, requestEditor));
+	}
+
+	private InputStream executeSqlStatementWithFilesRetryOnUnauthorized(String label, @NonNull FireboltProperties connectionProperties, String formattedStatement, String uri, Map<String, byte[]> files,
+																		 UnaryOperator<Request> requestEditor)
 			throws SQLException, IOException {
 		return executeWithRetryOnUnauthorized(label, uri, "statement with files",
-				() -> postSqlStatementWithFiles(connectionProperties, formattedStatement, uri, label, files));
+				() -> postSqlStatementWithFiles(connectionProperties, formattedStatement, uri, label, files, requestEditor));
 	}
 
 	private InputStream executeWithRetryOnUnauthorized(String label, String uri, String statementType, StatementRetryExecutor executor)
@@ -255,7 +301,8 @@ public class StatementClientImpl extends FireboltClient implements StatementClie
 			log.debug("Posting {} with label {} to URI: {}", statementType, label, uri);
 			return executor.execute();
 		} catch (FireboltException exception) {
-			if (exception.getType() == UNAUTHORIZED) {
+			// An HTTP 500 can have the type UNAUTHORIZED, too. A failed login can have the status 401 with another type
+			if (exception.getType() == UNAUTHORIZED && exception.getHttpStatusCode().orElse(0) == HTTP_UNAUTHORIZED) {
 				log.debug("Retrying to post {} with label {} following a 401 status code to URI: {}", statementType, label, uri);
 				return executor.execute();
 			} else {
@@ -264,10 +311,11 @@ public class StatementClientImpl extends FireboltClient implements StatementClie
 		}
 	}
 
-	private InputStream postSqlStatement(@NonNull FireboltProperties connectionProperties, String formattedStatement, String uri, String label)
+	private InputStream postSqlStatement(@NonNull FireboltProperties connectionProperties, String formattedStatement, String uri, String label,
+										 UnaryOperator<Request> requestEditor)
 			throws SQLException, IOException {
 		CompressionType compressionType = getRequestBodyCompressionType(connectionProperties);
-		Request post = createPostRequest(uri, label, formattedStatement, getConnection().getAccessToken().orElse(null), compressionType);
+		Request post = requestEditor.apply(createPostRequest(uri, label, formattedStatement, getConnection().getAccessToken().orElse(null), compressionType));
 		Response response = execute(post, connectionProperties.getHost(), connectionProperties.isCompress());
 		InputStream is = ofNullable(response.body()).map(ResponseBody::byteStream).orElse(null);
 		if (is == null) {
@@ -276,7 +324,8 @@ public class StatementClientImpl extends FireboltClient implements StatementClie
 		return is;
 	}
 
-	private InputStream postSqlStatementWithFiles(@NonNull FireboltProperties connectionProperties, String formattedStatement, String uri, String label, Map<String, byte[]> files)
+	private InputStream postSqlStatementWithFiles(@NonNull FireboltProperties connectionProperties, String formattedStatement, String uri, String label, Map<String, byte[]> files,
+												  UnaryOperator<Request> requestEditor)
 			throws SQLException, IOException {
 		List<Part> parts = new ArrayList<>();
 
@@ -294,7 +343,7 @@ public class StatementClientImpl extends FireboltClient implements StatementClie
 		}
 
 		Response response = executeMultipart(uri, connectionProperties.getHost(), label, parts,
-				getConnection().getAccessToken().orElse(null), connectionProperties.isCompress());
+				getConnection().getAccessToken().orElse(null), connectionProperties.isCompress(), requestEditor);
 		InputStream is = ofNullable(response.body()).map(ResponseBody::byteStream).orElse(null);
 		if (is == null) {
 			CloseableUtil.close(response);
