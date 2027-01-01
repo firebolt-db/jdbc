@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @CustomLog
 @Tag(TestTag.V2)
+@Tag(TestTag.CORE)
 class TransactionTest extends IntegrationTest {
 
 	@BeforeAll
