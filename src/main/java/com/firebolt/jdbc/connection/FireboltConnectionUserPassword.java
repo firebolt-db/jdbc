@@ -2,7 +2,6 @@ package com.firebolt.jdbc.connection;
 
 import com.firebolt.jdbc.FireboltBackendType;
 import com.firebolt.jdbc.annotation.ExcludeFromJacocoGeneratedReport;
-import com.firebolt.jdbc.annotation.NotImplemented;
 import com.firebolt.jdbc.client.account.FireboltAccountClient;
 import com.firebolt.jdbc.client.authentication.AuthenticationRequest;
 import com.firebolt.jdbc.client.authentication.FireboltAuthenticationClient;
@@ -109,10 +108,11 @@ public class FireboltConnectionUserPassword extends FireboltConnection {
     }
 
     @Override
-    @ExcludeFromJacocoGeneratedReport
-    @NotImplemented
     public void setAutoCommit(boolean autoCommit) throws SQLException {
-        // no-op as transactions are not supported
+        validateConnectionIsNotClose();
+        if (!autoCommit) {
+            throw new FireboltSQLFeatureNotSupportedException("Transactions are not supported for this connection type, so auto-commit cannot be disabled");
+        }
     }
 
     @Override
@@ -126,18 +126,6 @@ public class FireboltConnectionUserPassword extends FireboltConnection {
         if (level != Connection.TRANSACTION_NONE) {
             throw new FireboltSQLFeatureNotSupportedException();
         }
-    }
-
-    @Override
-    @NotImplemented
-    public void commit() throws  SQLException {
-        // no-op as transactions are not supported
-    }
-
-    @Override
-    @NotImplemented
-    public void rollback() throws SQLException {
-        // no-op as transactions are not supported
     }
 
     /**
