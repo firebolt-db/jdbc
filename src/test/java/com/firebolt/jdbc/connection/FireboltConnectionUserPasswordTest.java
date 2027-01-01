@@ -9,6 +9,7 @@ import java.util.Properties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static com.firebolt.jdbc.connection.FireboltConnectionUserPassword.SYSTEM_ENGINE_NAME;
 import static java.lang.String.format;
@@ -141,6 +142,16 @@ class FireboltConnectionUserPasswordTest extends FireboltConnectionTest {
             assertTrue(connection.getAutoCommit());
             verifyNoInteractions(fireboltStatementService);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void shouldThrowExceptionWhenChangingAutoCommitOnClosedConnection(boolean autoCommit) throws SQLException {
+        FireboltConnection connection = createConnection(url, connectionProperties);
+        connection.close();
+
+        SQLException exception = assertThrows(SQLException.class, () -> connection.setAutoCommit(autoCommit));
+        assertTrue(exception.getMessage().contains("closed"), exception.getMessage());
     }
 
     @Test
