@@ -1,10 +1,14 @@
 package com.firebolt.jdbc.exception;
 
 import java.sql.SQLException;
+import java.util.OptionalInt;
+import java.util.function.Function;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import static com.firebolt.jdbc.exception.ExceptionType.CANCELED;
@@ -19,6 +23,7 @@ import static com.firebolt.jdbc.exception.ExceptionType.UNAUTHORIZED;
 import static java.net.HttpURLConnection.HTTP_BAD_REQUEST;
 import static java.net.HttpURLConnection.HTTP_CONFLICT;
 import static java.net.HttpURLConnection.HTTP_ENTITY_TOO_LARGE;
+import static java.net.HttpURLConnection.HTTP_INTERNAL_ERROR;
 import static java.net.HttpURLConnection.HTTP_NOT_FOUND;
 import static java.net.HttpURLConnection.HTTP_UNAUTHORIZED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -276,5 +281,110 @@ class FireboltExceptionTest {
         assertEquals(message, exception.getMessage());
         assertEquals(SQLState.SUCCESS.getCode(), exception.getSQLState());
     }
-    
+
+    /** Every public constructor that takes an HTTP status. The last one takes an int, so it cannot be given null. */
+    static Stream<Arguments> constructorsWithStatus() {
+        return Stream.concat(constructorsWithNullableStatus(), Stream.of(
+                constructor("message, int status, state", status -> new FireboltException("Message", status.intValue(), SQLState.SQL_SYNTAX_ERROR))
+        ));
+    }
+
+    static Stream<Arguments> constructorsWithNullableStatus() {
+        Exception cause = new RuntimeException("Cause exception");
+        return Stream.of(
+                constructor("message, status", status -> new FireboltException("Message", status)),
+                constructor("message, status, server message", status -> new FireboltException("Message", status, "Server error")),
+                constructor("message, status, server message, state", status -> new FireboltException("Message", status, "Server error", SQLState.SQL_SYNTAX_ERROR)),
+                constructor("message, status, cause", status -> new FireboltException("Message", status, cause))
+        );
+    }
+
+    private static Arguments constructor(String parameters, Function<Integer, FireboltException> constructor) {
+        return Arguments.of(Named.of(parameters, constructor));
+    }
+
+    @ParameterizedTest
+    @MethodSource("constructorsWithStatus")
+    void shouldReturnHttpStatusCodeGivenToConstructor(Function<Integer, FireboltException> constructor) {
+        // CONFLICT only stands for 409, but ERROR stands for 500 and for everything else without a type of its own
+        FireboltException conflict = constructor.apply(HTTP_CONFLICT);
+        assertEquals(CONFLICT, conflict.getType());
+        assertEquals(OptionalInt.of(409), conflict.getHttpStatusCode());
+
+        FireboltException error = constructor.apply(HTTP_INTERNAL_ERROR);
+        assertEquals(ERROR, error.getType());
+        assertEquals(OptionalInt.of(500), error.getHttpStatusCode());
+    }
+
+    @ParameterizedTest
+    @MethodSource("constructorsWithNullableStatus")
+    void shouldReturnNoHttpStatusCodeWhenConstructorIsGivenNull(Function<Integer, FireboltException> constructor) {
+        FireboltException exception = constructor.apply(null);
+        assertEquals(ERROR, exception.getType());
+        assertEquals(OptionalInt.empty(), exception.getHttpStatusCode());
+    }
+
+    /** These constructors are for errors without a response, and a type such as UNAUTHORIZED does not imply a status. */
+    @ParameterizedTest
+    @EnumSource(ExceptionType.class)
+    void shouldReturnNoHttpStatusCodeWhenConstructorTakesNone(ExceptionType type) {
+        Exception cause = new RuntimeException("Cause exception");
+        Stream.of(
+                new FireboltException(type),
+                new FireboltException("Message"),
+                new FireboltException("Message", type),
+                new FireboltException("Message", cause),
+                new FireboltException("Message", cause, SQLState.CONNECTION_EXCEPTION),
+                new FireboltException("Message", cause, type),
+                new FireboltException("Message", cause, type, SQLState.CONNECTION_EXCEPTION)
+        ).forEach(exception -> assertEquals(OptionalInt.empty(), exception.getHttpStatusCode()));
+    }
+
+    /** Every constructor that takes a cause, when it is not given a status of its own. */
+    static Stream<Arguments> wrappers() {
+        return Stream.of(
+                wrapper("message, cause", ERROR, cause -> new FireboltException("Outer", cause)),
+                wrapper("message, cause, state", ERROR, cause -> new FireboltException("Outer", cause, SQLState.CONNECTION_EXCEPTION)),
+                wrapper("message, cause, type", CANCELED, cause -> new FireboltException("Outer", cause, CANCELED)),
+                wrapper("message, cause, type, state", CANCELED, cause -> new FireboltException("Outer", cause, CANCELED, SQLState.CONNECTION_EXCEPTION)),
+                wrapper("message, null status, cause", ERROR, cause -> new FireboltException("Outer", (Integer) null, cause))
+        );
+    }
+
+    private static Arguments wrapper(String parameters, ExceptionType type, Function<Throwable, FireboltException> wrapper) {
+        return Arguments.of(Named.of(parameters, wrapper), type);
+    }
+
+    @ParameterizedTest
+    @MethodSource("wrappers")
+    void shouldReturnHttpStatusCodeOfWrappedException(Function<Throwable, FireboltException> wrapper, ExceptionType type) {
+        FireboltException inner = new FireboltException("Inner", HTTP_CONFLICT, "Server error");
+        FireboltException outer = wrapper.apply(inner);
+        // only the status is taken from the inner exception
+        assertEquals(type, outer.getType());
+        assertEquals("Outer", outer.getMessage());
+        assertNull(outer.getErrorMessageFromServer());
+        assertEquals(OptionalInt.of(409), outer.getHttpStatusCode());
+
+        FireboltException outermost = wrapper.apply(outer);
+        assertEquals(OptionalInt.of(409), outermost.getHttpStatusCode());
+    }
+
+    @ParameterizedTest
+    @MethodSource("wrappers")
+    void shouldReturnHttpStatusCodeFromBehindAnotherSQLException(Function<Throwable, FireboltException> wrapper, ExceptionType type) {
+        FireboltException inner = new FireboltException("Inner", HTTP_CONFLICT);
+        FireboltException outer = wrapper.apply(new SQLException("Between", inner));
+        assertEquals(type, outer.getType());
+        assertEquals(OptionalInt.of(409), outer.getHttpStatusCode());
+    }
+
+    @Test
+    void shouldReturnOuterHttpStatusCodeWhenBothExceptionsHaveOne() {
+        FireboltException inner = new FireboltException("Inner", HTTP_CONFLICT);
+        FireboltException outer = new FireboltException("Outer", HTTP_INTERNAL_ERROR, inner);
+        assertEquals(ERROR, outer.getType());
+        assertEquals(OptionalInt.of(500), outer.getHttpStatusCode());
+        assertEquals(OptionalInt.of(409), inner.getHttpStatusCode());
+    }
 }
