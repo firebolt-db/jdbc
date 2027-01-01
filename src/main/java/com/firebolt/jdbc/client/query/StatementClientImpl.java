@@ -43,7 +43,6 @@ import static com.firebolt.jdbc.exception.ExceptionType.INVALID_REQUEST;
 import static com.firebolt.jdbc.exception.ExceptionType.UNAUTHORIZED;
 import static java.lang.String.format;
 import static java.net.HttpURLConnection.HTTP_INTERNAL_ERROR;
-import static java.net.HttpURLConnection.HTTP_UNAUTHORIZED;
 import static java.util.Optional.ofNullable;
 import static okhttp3.MultipartBody.*;
 import static okhttp3.RequestBody.create;
@@ -445,7 +444,7 @@ public class StatementClientImpl extends FireboltClient implements StatementClie
 		if (statusCode == HTTP_INTERNAL_ERROR) {
 			FireboltException ex = missConfigurationErrorMessages.entrySet().stream()
 					.filter(msg -> msg.getKey().matcher(errorMessageFromServer).find()).findFirst()
-					.map(msg -> new FireboltException(format("Could not query Firebolt at %s. %s", host, msg.getValue()), HTTP_UNAUTHORIZED, errorMessageFromServer))
+					.map(msg -> new FireboltException(format("Could not query Firebolt at %s. %s", host, msg.getValue()), statusCode, errorMessageFromServer, UNAUTHORIZED))
 					.orElse(null);
 			if (ex != null) {
 				throw ex;
