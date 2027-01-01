@@ -1,6 +1,5 @@
 package com.firebolt.jdbc.util;
 
-import lombok.CustomLog;
 import lombok.experimental.UtilityClass;
 
 import javax.annotation.Nullable;
@@ -9,7 +8,6 @@ import java.io.InputStream;
 import java.io.Reader;
 
 @UtilityClass
-@CustomLog
 public class InputStreamUtil {
     private static final int K_BYTE = 1024;
     private static final int BUFFER_SIZE = 8 * K_BYTE;
@@ -18,15 +16,12 @@ public class InputStreamUtil {
      * Read all bytes from the input stream if the stream is not null
      *
      * @param is input stream
+     * @throws IOException if the stream can't be read to its end. Nothing more is read after that.
      */
-    public void readAllBytes(@Nullable InputStream is) {
+    public void readAllBytes(@Nullable InputStream is) throws IOException {
         if (is != null) {
-            while (true) {
-                try {
-                    if (is.read() == -1) break;
-                } catch (IOException e) {
-                    log.warn("Could not read entire input stream for non query statement", e);
-                }
+            while (is.read() != -1) {
+                // the content is not needed
             }
         }
     }
