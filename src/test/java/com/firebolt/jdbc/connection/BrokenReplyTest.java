@@ -47,6 +47,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -71,6 +72,8 @@ class BrokenReplyTest {
     private static final String UPLOAD = "INSERT INTO target SELECT * FROM read_parquet('upload://file1')";
     /** Part of every statement that writes to the table "target". */
     private static final String INTO_TARGET = "INSERT INTO target";
+
+    private static final String UPDATE_PARAMETERS = "Firebolt-Update-Parameters";
 
     // Without an engine name, the driver ignores compress_request_payload and rejects async statements.
     private static final String COMMON_PARAMETERS = "&compress=0&engine=my_engine";
@@ -285,7 +288,7 @@ class BrokenReplyTest {
     @CsvSource({"COMMIT, Could not commit the transaction", "ROLLBACK, Could not rollback the transaction"})
     void endOfTransactionFailsWhenItsReplyBreaks(String sql, String message) throws Exception {
         FireboltConnection connection = ConnectionType.SERVICE_ACCOUNT.open(server, "");
-        server.replyOnce("BEGIN", new MockResponse().setHeader("Firebolt-Update-Parameters", "transaction_id=1"));
+        server.replyOnce("BEGIN", new MockResponse().setHeader(UPDATE_PARAMETERS, "transaction_id=1"));
         connection.setAutoCommit(false);
         execute(connection, INSERT);
         server.replyOnce(sql, BrokenReply.WITH_CONTENT_LENGTH.create());
@@ -295,6 +298,81 @@ class BrokenReplyTest {
         assertTrue(error.getMessage().contains(message), error.getMessage());
         assertCausedByIOException(error);
         assertEquals(1, server.requestsWith(sql).size());
+    }
+
+    @Test
+    void insertIsNotSentWhenTheReplyToBeginBreaks() throws Exception {
+        FireboltConnection connection = openWithoutAutoCommit();
+
+        FireboltException error = failToBegin(connection, brokenReplyThatSetsTransactionId());
+
+        assertCausedByIOException(error);
+        assertEquals(1, server.requestsWith("BEGIN").size());
+        assertEquals(0, server.requestsWith(INSERT).size());
+    }
+
+    @Test
+    void transactionCanBeRolledBackAfterTheReplyToBeginBreaks() throws Exception {
+        FireboltConnection connection = openWithoutAutoCommit();
+        failToBegin(connection, brokenReplyThatSetsTransactionId());
+
+        connection.rollback();
+
+        assertSentOnce("ROLLBACK", "1");
+    }
+
+    @Test
+    void transactionCanBeUsedAfterTheReplyToBeginBreaks() throws Exception {
+        FireboltConnection connection = openWithoutAutoCommit();
+        failToBegin(connection, brokenReplyThatSetsTransactionId());
+
+        execute(connection, NEXT_INSERT);
+        connection.commit();
+
+        assertEquals(1, server.requestsWith("BEGIN").size());
+        assertSentOnce(NEXT_INSERT, "1");
+        assertSentOnce("COMMIT", "1");
+    }
+
+    @Test
+    void nextStatementBeginsTransactionIfBrokenReplyToBeginHasNoTransactionId() throws Exception {
+        FireboltConnection connection = openWithoutAutoCommit();
+        failToBegin(connection, BrokenReply.WITH_CONTENT_LENGTH.create());
+        server.replyOnce("BEGIN", new MockResponse().setHeader(UPDATE_PARAMETERS, "transaction_id=2"));
+
+        execute(connection, NEXT_INSERT);
+
+        assertEquals(2, server.requestsWith("BEGIN").size());
+        // Only the reply to the second BEGIN has this ID, so the insert was sent after it.
+        assertSentOnce(NEXT_INSERT, "2");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"COMMIT", "ROLLBACK"})
+    void noTransactionIsOpenAfterBrokenReplyThatRemovesTheTransactionId(String sql) throws Exception {
+        FireboltConnection connection = openWithoutAutoCommit();
+        begin(connection);
+        server.replyOnce(sql, BrokenReply.WITH_CONTENT_LENGTH.create().setHeader("Firebolt-Remove-Parameters", "transaction_id"));
+        failureOf(sql.equals("COMMIT") ? connection::commit : connection::rollback);
+        int requestsBefore = server.requests.size();
+
+        connection.setAutoCommit(true);
+        assertEquals(requestsBefore, server.requests.size());
+
+        execute(connection, NEXT_INSERT);
+        assertSentOnce(NEXT_INSERT, null);
+    }
+
+    @Test
+    void transactionCanBeRolledBackAfterTheReplyToCommitBreaks() throws Exception {
+        FireboltConnection connection = openWithoutAutoCommit();
+        begin(connection);
+        server.replyOnce("COMMIT", BrokenReply.WITH_CONTENT_LENGTH.create());
+        failureOf(connection::commit);
+
+        connection.rollback();
+
+        assertSentOnce("ROLLBACK", "1");
     }
 
     @ParameterizedTest
@@ -334,6 +412,33 @@ class BrokenReplyTest {
                 .flatMap(type -> Arrays.stream(Sending.values())
                         .filter(sending -> !(type == ConnectionType.USER_PASSWORD && sending == Sending.UPLOAD_OF_A_FILE))
                         .map(sending -> arguments(type, sending)));
+    }
+
+    private FireboltConnection openWithoutAutoCommit() throws SQLException {
+        FireboltConnection connection = ConnectionType.SERVICE_ACCOUNT.open(server, "");
+        connection.setAutoCommit(false);
+        return connection;
+    }
+
+    /** Begins the transaction 1. The driver sends BEGIN by itself before the first statement. */
+    private void begin(FireboltConnection connection) throws SQLException {
+        server.replyOnce("BEGIN", new MockResponse().setHeader(UPDATE_PARAMETERS, "transaction_id=1"));
+        execute(connection, INSERT);
+    }
+
+    private FireboltException failToBegin(FireboltConnection connection, MockResponse reply) throws Exception {
+        server.replyOnce("BEGIN", reply);
+        return failureOf(() -> execute(connection, INSERT));
+    }
+
+    private static MockResponse brokenReplyThatSetsTransactionId() {
+        return BrokenReply.WITH_CONTENT_LENGTH.create().setHeader(UPDATE_PARAMETERS, "transaction_id=1");
+    }
+
+    private void assertSentOnce(String sql, String transactionId) {
+        List<ReceivedRequest> requests = server.requestsWith(sql);
+        assertEquals(1, requests.size());
+        assertEquals(transactionId, requests.get(0).transactionId);
     }
 
     private static void execute(FireboltConnection connection, String sql) throws SQLException {
@@ -436,11 +541,13 @@ class BrokenReplyTest {
 
     private static class ReceivedRequest {
         private final String query;
+        private final String transactionId;
         private final String body;
         private final boolean zipped;
 
         ReceivedRequest(RecordedRequest request) {
             query = String.valueOf(request.getRequestUrl().query());
+            transactionId = request.getRequestUrl().queryParameter("transaction_id");
             zipped = "gzip".equals(request.getHeader("Content-Encoding"));
             body = zipped ? unzip(request.getBody()) : request.getBody().readString(StandardCharsets.UTF_8);
         }
