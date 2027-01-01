@@ -53,7 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Transactions on a Firebolt Core connection, including uploads (FIR-55). {@code TransactionTest} covers what Core
+ * Transactions on a Firebolt Core connection, including uploads. {@code TransactionTest} covers what Core
  * shares with managed Firebolt; these tests cover "the batch": one upload and one plain INSERT into the first table and
  * one UPDATE of the second table, all in one transaction.
  * <p>
