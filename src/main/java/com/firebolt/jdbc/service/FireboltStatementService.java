@@ -116,8 +116,13 @@ public class FireboltStatementService {
 		} else {
 			// If the statement is not a query, read all bytes from the input stream and close it.
 			// This is needed otherwise the stream with the server will be closed after having received the first chunk of data (resulting in incomplete inserts).
-			InputStreamUtil.readAllBytes(is);
-			CloseableUtil.close(is);
+			try {
+				InputStreamUtil.readAllBytes(is);
+			} catch (IOException e) {
+				throw new FireboltException("Error while reading the reply from Firebolt\nThe reply was lost, so the statement may have run.", e);
+			} finally {
+				CloseableUtil.close(is);
+			}
 		}
 		return Optional.empty();
 	}

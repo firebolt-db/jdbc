@@ -10,6 +10,10 @@ import java.io.InputStream;
 import java.io.StringReader;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 class InputStreamUtilTest {
 
@@ -24,6 +28,18 @@ class InputStreamUtilTest {
     @Test
     void shouldNotThrowExceptionIfStreamIsNull() {
         assertDoesNotThrow(() -> InputStreamUtil.readAllBytes(null));
+    }
+
+    @Test
+    void shouldThrowExceptionOfStreamAndNotReadAgain() throws IOException {
+        IOException broken = new IOException("broken");
+        InputStream stream = mock(InputStream.class, CALLS_REAL_METHODS);
+        // The stream ends at some point, so that a caller that keeps reading doesn't hang.
+        doThrow(broken, broken, broken).doReturn(-1).when(stream).read();
+
+        assertSame(broken, assertThrows(IOException.class, () -> InputStreamUtil.readAllBytes(stream)));
+
+        verify(stream).read();
     }
 
     @ParameterizedTest

@@ -169,9 +169,11 @@ public class FireboltConnectionServiceSecret extends FireboltConnection {
                 statement.execute("BEGIN TRANSACTION");
                 inTransaction = true;
             } catch (FireboltException e) {
+                updateTransactionStateAfterFailure();
                 throw new FireboltException("Could not start transaction for query execution", e, e.getType());
             }
              catch (SQLException ex) {
+                updateTransactionStateAfterFailure();
                 throw new FireboltException("Could not start transaction for query execution", ex);
             } finally {
                 executingTransactionCommand = false;
@@ -192,12 +194,22 @@ public class FireboltConnectionServiceSecret extends FireboltConnection {
             statement.execute(sql);
             inTransaction = false;
         } catch (FireboltException e) {
+            updateTransactionStateAfterFailure();
             throw new FireboltException(String.format("Could not %s the transaction", sql.toLowerCase()), e, e.getType());
         } catch (SQLException ex) {
+            updateTransactionStateAfterFailure();
             throw new FireboltException(String.format("Could not %s the transaction", sql.toLowerCase()), ex);
         } finally {
         executingTransactionCommand = false;
         }
+    }
+
+    /**
+     * The driver reads the headers of a reply before its body, so a command that failed because its reply broke
+     * may still have set or removed the transaction id.
+     */
+    private void updateTransactionStateAfterFailure() {
+        inTransaction = sessionProperties.getTransactionId() != null;
     }
 
     private String getAccessTokenInternal() throws SQLException {
