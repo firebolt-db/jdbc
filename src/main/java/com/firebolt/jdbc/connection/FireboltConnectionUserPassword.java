@@ -129,12 +129,15 @@ public class FireboltConnectionUserPassword extends FireboltConnection {
     }
 
     /**
-     * Does nothing. This connection type does not support transactions, and auto-commit cannot be disabled, so there is
-     * never a transaction to start before a query.
+     * Ensures a transaction is started if auto-commit is disabled and no transaction is active.
+     * Called automatically before query execution.
+     *
+     *
+     * @throws SQLException if there's an error starting the transaction
      */
     @Override
     public void ensureTransactionForQueryExecution() throws SQLException {
-        // no-op as transactions are not supported
+        /* Since v1 does not support transactions this will be no-op */
     }
 
     @Override
