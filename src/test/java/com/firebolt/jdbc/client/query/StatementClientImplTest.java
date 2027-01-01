@@ -650,8 +650,8 @@ class StatementClientImplTest {
 
 		okhttp3.RequestBody body = actualRequest.body();
 		assertNotNull(body);
-		assertTrue(body instanceof okhttp3.MultipartBody);
-		okhttp3.MultipartBody multipartBody = (okhttp3.MultipartBody) body;
+		assertTrue(body instanceof SendOnceRequestBody);
+		okhttp3.MultipartBody multipartBody = (okhttp3.MultipartBody) ((SendOnceRequestBody) body).getBody();
 		assertEquals(okhttp3.MultipartBody.FORM, multipartBody.type());
 		assertEquals(3, multipartBody.parts().size());
 

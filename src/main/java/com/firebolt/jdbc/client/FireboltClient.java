@@ -24,6 +24,7 @@ import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -173,15 +174,17 @@ public abstract class FireboltClient implements CacheListener {
 	 * @param parts the list of multipart parts to include in the request body
 	 * @param accessToken the access token for authorization (can be null)
 	 * @param isCompress whether to compress the response
+	 * @param requestEditor changes the request before it is sent
 	 * @return the Response from the server
 	 * @throws IOException if an I/O error occurs during the HTTP request
 	 * @throws SQLException if a database access error occurs
 	 */
 	protected Response executeMultipart(@NonNull String uri, @NonNull String host, String label,
-			@NonNull List<MultipartBody.Part> parts, String accessToken, boolean isCompress)
+			@NonNull List<MultipartBody.Part> parts, String accessToken, boolean isCompress,
+			@NonNull UnaryOperator<Request> requestEditor)
 			throws IOException, SQLException {
 		RequestBody multipartBody = createMultipartRequestBody(parts);
-		Request request = createPostRequest(uri, label, multipartBody, accessToken);
+		Request request = requestEditor.apply(createPostRequest(uri, label, multipartBody, accessToken));
 		return execute(request, host, isCompress);
 	}
 

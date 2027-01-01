@@ -33,7 +33,7 @@ public class RetryInterceptor implements Interceptor {
 		Response response = chain.proceed(request);
 		int tryCount = 0;
 		while (!response.isSuccessful() && RETRYABLE_RESPONSE_CODES.contains(response.code())
-				&& tryCount++ < maxRetries) {
+				&& !isOneShot(request) && tryCount++ < maxRetries) {
 			String failureInfo;
 			String tag = request.tag(String.class);
 			if (tag != null && !tag.isEmpty()) {
@@ -52,5 +52,9 @@ public class RetryInterceptor implements Interceptor {
 		}
 
 		return response;
+	}
+
+	private static boolean isOneShot(Request request) {
+		return request.body() != null && request.body().isOneShot();
 	}
 }

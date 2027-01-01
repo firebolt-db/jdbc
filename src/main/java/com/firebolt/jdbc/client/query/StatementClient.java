@@ -9,6 +9,11 @@ import java.util.Map;
 public interface StatementClient {
 
 	/**
+	 * The end of an error message if the reply to a statement got lost. Code that replaces the message has to keep it.
+	 */
+	String MAY_HAVE_RUN = "\nThe reply was lost, so the statement may have run.";
+
+	/**
 	 * Post SQL statement
 	 */
 	InputStream executeSqlStatement(StatementInfoWrapper statementInfoWrapper, FireboltProperties connectionProperties,

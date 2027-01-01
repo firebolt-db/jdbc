@@ -66,6 +66,7 @@ public class OkHttpClientCreator {
 		OkHttpClient.Builder builder = new OkHttpClient.Builder()
 				.connectTimeout(properties.getConnectionTimeoutMillis(), TimeUnit.MILLISECONDS)
 				.addInterceptor(new RetryInterceptor(properties.getMaxRetries()))
+				.addNetworkInterceptor(new StatementNotRunInterceptor())
 				.socketFactory(new FireboltSocketFactory(properties))
 				.readTimeout(properties.getSocketTimeoutMillis(), TimeUnit.MILLISECONDS)
 				.connectionPool(new ConnectionPool(properties.getMaxConnectionsTotal(),
