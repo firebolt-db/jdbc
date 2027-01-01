@@ -8,14 +8,16 @@ import com.firebolt.jdbc.client.authentication.FireboltAuthenticationClient;
 import com.firebolt.jdbc.client.authentication.UsernamePasswordAuthenticationRequest;
 import com.firebolt.jdbc.connection.settings.FireboltProperties;
 import com.firebolt.jdbc.exception.FireboltException;
+import com.firebolt.jdbc.exception.FireboltSQLFeatureNotSupportedException;
 import com.firebolt.jdbc.service.FireboltAuthenticationService;
 import com.firebolt.jdbc.service.FireboltEngineApiService;
-import com.firebolt.jdbc.exception.FireboltSQLFeatureNotSupportedException;
 import com.firebolt.jdbc.service.FireboltEngineInformationSchemaService;
 import com.firebolt.jdbc.service.FireboltEngineService;
 import com.firebolt.jdbc.service.FireboltStatementService;
 import com.firebolt.jdbc.statement.preparedstatement.FireboltParquetStatement;
 import com.firebolt.jdbc.type.ParserVersion;
+
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Optional;
 import java.util.Properties;
@@ -97,6 +99,42 @@ public class FireboltConnectionUserPassword extends FireboltConnection {
         }
 
         return false;
+    }
+
+    @Override
+    public boolean getAutoCommit() throws SQLException {
+        validateConnectionIsNotClose();
+        return true;
+    }
+
+    @Override
+    public void setAutoCommit(boolean autoCommit) throws SQLException {
+        validateConnectionIsNotClose();
+        if (!autoCommit) {
+            throw new FireboltSQLFeatureNotSupportedException("Transactions are not supported for this connection type, so auto-commit cannot be disabled");
+        }
+    }
+
+    @Override
+    public int getTransactionIsolation() throws SQLException {
+        validateConnectionIsNotClose();
+        return Connection.TRANSACTION_NONE;
+    }
+
+    @Override
+    public void setTransactionIsolation(int level) throws SQLException {
+        if (level != Connection.TRANSACTION_NONE) {
+            throw new FireboltSQLFeatureNotSupportedException();
+        }
+    }
+
+    /**
+     * Does nothing. This connection type does not support transactions, and auto-commit cannot be disabled, so there is
+     * never a transaction to start before a query.
+     */
+    @Override
+    public void ensureTransactionForQueryExecution() throws SQLException {
+        // no-op as transactions are not supported
     }
 
     @Override

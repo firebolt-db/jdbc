@@ -4,25 +4,28 @@ import com.firebolt.jdbc.exception.FireboltException;
 import com.firebolt.jdbc.type.ParserVersion;
 import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static com.firebolt.jdbc.connection.FireboltConnectionUserPassword.SYSTEM_ENGINE_NAME;
 import static java.lang.String.format;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
-import static org.junit.Assert.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class FireboltConnectionUserPasswordTest extends FireboltConnectionTest {
@@ -121,6 +124,42 @@ class FireboltConnectionUserPasswordTest extends FireboltConnectionTest {
         try (FireboltConnection fireboltConnection = createConnection(url, connectionProperties)) {
             SQLException exception = assertThrows(SQLException.class, fireboltConnection::createParquetStatement);
             assertThat(exception.getMessage(), containsString("Parquet statements are not supported for this connection type"));
+        }
+    }
+
+    @Test
+    void shouldNotSupportSwitchingAutoCommitOff() throws SQLException {
+        try (FireboltConnection connection = createConnection(url, connectionProperties)) {
+            assertThrows(SQLFeatureNotSupportedException.class, () -> connection.setAutoCommit(false));
+            assertTrue(connection.getAutoCommit());
+        }
+    }
+
+    @Test
+    void shouldAcceptSwitchingAutoCommitOnAndDoNothing() throws SQLException {
+        try (FireboltConnection connection = createConnection(url, connectionProperties)) {
+            connection.setAutoCommit(true);
+            assertTrue(connection.getAutoCommit());
+            verifyNoInteractions(fireboltStatementService);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void shouldThrowExceptionWhenChangingAutoCommitOnClosedConnection(boolean autoCommit) throws SQLException {
+        FireboltConnection connection = createConnection(url, connectionProperties);
+        connection.close();
+
+        SQLException exception = assertThrows(SQLException.class, () -> connection.setAutoCommit(autoCommit));
+        assertTrue(exception.getMessage().contains("closed"), exception.getMessage());
+    }
+
+    @Test
+    void shouldThrowExceptionWhenCommittingOrRollingBack() throws SQLException {
+        try (FireboltConnection connection = createConnection(url, connectionProperties)) {
+            assertThrows(SQLException.class, connection::commit);
+            assertThrows(SQLException.class, connection::rollback);
+            verifyNoInteractions(fireboltStatementService);
         }
     }
 
