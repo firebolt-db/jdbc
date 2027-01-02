@@ -258,7 +258,7 @@ class StoppedStatementTest {
                 arguments(named("timeout", errorBody(timedOut)), TIMED_OUT),
                 arguments(named("two errors", errorBody(canceled + ", " + timedOut)), CANCELED + "; " + TIMED_OUT),
                 arguments(named("escaped and non-ASCII characters", errorBody("{\"description\": \"\\\"a\\\"\\nb \\u00e9 ü 日\"}")),
-                        "\"a\"\nb é ü 日"),
+                        named("the unescaped text", "\"a\"\nb é ü 日")),
                 arguments(named("line break at the end", CANCELED_BODY + "\n"), CANCELED));
     }
 
